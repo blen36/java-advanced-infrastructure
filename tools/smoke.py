@@ -41,7 +41,9 @@ def main():
             # Never include response bodies: login responses contain tokens.
             raise AssertionError(f'{method} {path}: expected {expected}, received {status}')
         checks += 1
-        return json.loads(data) if data else None
+        if not data or status >= 400:
+                return None
+        return json.loads(data)
 
     def register(login, email=None, expected=201):
         return api('POST', '/api/auth/register', {'name': 'Smoke', 'surname': 'Test',
@@ -80,7 +82,7 @@ def main():
     api('GET', '/api/users', expected=401)
     api('GET', '/api/users', token=admin)
     api('POST', '/api/auth/credentials', {}, token=admin, expected=403)
-    api('POST', '/internal/users', {}, token=admin, expected=403)
+    api('POST', '/internal/users', {}, token=admin, expected=404 if args.mode == 'k8s' else 403)
     api('GET', '/api/auth/validate', token=token)
     # Even a bogus/expired access header must not prevent refresh-body authentication.
     fresh = api('POST', '/api/auth/refresh', {'refreshToken': pair['refreshToken']}, token='expired.invalid.token')

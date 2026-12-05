@@ -97,6 +97,7 @@ spec:
     metadata:
       labels: *id001
     spec:
+      automountServiceAccountToken: false
       containers:
       - name: auth-service
         image: java-advanced-authentication-service:local
