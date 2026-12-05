@@ -1,0 +1,13 @@
+services:
+  random-provider:
+    image: wiremock/wiremock:3.13.2
+    networks:
+    - backend
+    volumes:
+    - ./fixtures/random-success:/home/wiremock/mappings:ro
+  payment-service:
+    environment:
+      RANDOM_API_URL: http://random-provider:8080
+    depends_on:
+      random-provider:
+        condition: service_started
