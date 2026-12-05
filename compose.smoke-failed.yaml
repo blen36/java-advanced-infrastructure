@@ -1,0 +1,4 @@
+services:
+  random-provider:
+    volumes:
+    - ./fixtures/random-failed:/home/wiremock/mappings:ro

@@ -1,0 +1,1 @@
+{"request":{"method":"GET","urlPath":"/integers/"},"response":{"status":200,"body":"3\n","headers":{"Content-Type":"text/plain"}}}

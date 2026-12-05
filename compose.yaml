@@ -1,0 +1,331 @@
+name: java-advanced
+services:
+  user-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: user_service_db
+      POSTGRES_USER: user_service
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD:?Set USER_DB_PASSWORD in .env}
+    volumes:
+    - user_db:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+    - backend
+  auth-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: authentication_service_db
+      POSTGRES_USER: auth_service
+      POSTGRES_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in .env}
+    volumes:
+    - auth_db:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+    - backend
+  redis:
+    image: redis:7-alpine
+    command:
+    - redis-server
+    - --save
+    - ''
+    - --appendonly
+    - 'no'
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+    - backend
+  user-service:
+    image: java-advanced-user-service:local
+    build:
+      context: ../user-service
+    environment:
+      SERVER_PORT: '8081'
+      SPRING_PROFILES_ACTIVE: docker
+      DB_URL: jdbc:postgresql://user-postgres:5432/user_service_db
+      DB_USERNAME: user_service
+      DB_PASSWORD: ${USER_DB_PASSWORD:?Set USER_DB_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      AUTH_JWKS_URI: http://auth-service:8082/.well-known/jwks.json
+      AUTH_REGISTRATION_KEY: ${AUTH_REGISTRATION_KEY:?Set AUTH_REGISTRATION_KEY in .env}
+    depends_on:
+      user-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - --fail
+      - --silent
+      - --max-time
+      - '3'
+      - http://localhost:8081/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+    - backend
+  auth-service:
+    image: java-advanced-authentication-service:local
+    build:
+      context: ../authentication-service
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      APP_PORT: '8082'
+      AUTH_DB_URL: jdbc:postgresql://auth-postgres:5432/authentication_service_db
+      AUTH_DB_USERNAME: auth_service
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:?Set AUTH_DB_PASSWORD in .env}
+      AUTH_REGISTRATION_KEY: ${AUTH_REGISTRATION_KEY:?Set AUTH_REGISTRATION_KEY in .env}
+      AUTH_BOOTSTRAP_ENABLED: 'false'
+      JWT_PRIVATE_KEY: file:/run/secrets/auth-private-key.pem
+      JWT_PUBLIC_KEY: file:/run/secrets/auth-public-key.pem
+      USER_SERVICE_URL: http://user-service:8081
+    secrets:
+    - source: auth_private_key
+      target: auth-private-key.pem
+    - source: auth_public_key
+      target: auth-public-key.pem
+    depends_on:
+      auth-postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - --fail
+      - --silent
+      - --max-time
+      - '3'
+      - http://localhost:8082/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+    - backend
+  api-gateway:
+    image: java-advanced-api-gateway:local
+    build:
+      context: ../api-gateway
+    environment:
+      APP_PORT: '8080'
+      USER_SERVICE_URL: http://user-service:8081
+      AUTH_SERVICE_URL: http://auth-service:8082
+      AUTH_REGISTRATION_KEY: ${AUTH_REGISTRATION_KEY:?Set AUTH_REGISTRATION_KEY in .env}
+      ORDER_SERVICE_URL: http://order-service:8083
+      PAYMENT_SERVICE_URL: http://payment-service:8084
+      SPRING_PROFILES_ACTIVE: docker
+    depends_on:
+      user-service:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - --fail
+      - --silent
+      - --max-time
+      - '3'
+      - http://localhost:8080/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+    - backend
+    - edge
+    ports:
+    - 127.0.0.1:8080:8080
+  order-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${ORDER_DB_NAME:?Set ORDER_DB_NAME}
+      POSTGRES_USER: ${ORDER_DB_USER:?Set ORDER_DB_USER}
+      POSTGRES_PASSWORD: ${ORDER_DB_PASSWORD:?Set ORDER_DB_PASSWORD}
+    volumes:
+    - order-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks:
+    - backend
+  order-service:
+    image: order-service:${ORDER_IMAGE_TAG:-local}
+    build:
+      context: ../order-service
+    environment:
+      ORDER_PORT: '8083'
+      ORDER_DB_HOST: order-postgres
+      ORDER_DB_PORT: '5432'
+      ORDER_DB_NAME: ${ORDER_DB_NAME:-order_service_db}
+      ORDER_DB_USER: ${ORDER_DB_USER:-order_app}
+      ORDER_DB_PASSWORD: ${ORDER_DB_PASSWORD:?Set ORDER_DB_PASSWORD in .env}
+      USER_SERVICE_URL: http://user-service:8081
+      AUTH_JWKS_URI: http://auth-service:8082/.well-known/jwks.json
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      ORDER_PAYMENT_EVENTS_ENABLED: 'true'
+      PAYMENT_EVENTS_TOPIC: ${PAYMENT_EVENTS_TOPIC:-payment-events}
+      SPRING_PROFILES_ACTIVE: docker
+    depends_on:
+      order-postgres:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+      auth-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - --fail
+      - --silent
+      - --max-time
+      - '3'
+      - http://localhost:8083/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+    - backend
+  payment-mongodb:
+    image: mongo:8.0
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${PAYMENT_MONGO_USER:?Set PAYMENT_MONGO_USER in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${PAYMENT_MONGO_PASSWORD:?Set PAYMENT_MONGO_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: ${PAYMENT_MONGO_DB:?Set PAYMENT_MONGO_DB in .env}
+    volumes:
+    - payment-mongo-data:/data/db
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - 'mongosh --quiet --username "$$MONGO_INITDB_ROOT_USERNAME" --password "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase
+        admin --eval ''quit(db.adminCommand({ping:1}).ok ? 0 : 1)'''
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    networks:
+    - backend
+  kafka:
+    image: apache/kafka:4.0.0
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: '1'
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: '1'
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: '1'
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: '0'
+      KAFKA_NUM_PARTITIONS: '3'
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+    - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 >/dev/null 2>&1
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks:
+    - backend
+  payment-service:
+    image: payment-service:${PAYMENT_IMAGE_TAG:-local}
+    build:
+      context: ../payment-service
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      PAYMENT_PORT: '8084'
+      PAYMENT_MONGODB_URI: ${PAYMENT_MONGODB_URI_DOCKER:?Run tools/prepare-env.ps1}
+      ORDER_SERVICE_URL: http://order-service:8083
+      AUTH_JWKS_URI: http://auth-service:8082/.well-known/jwks.json
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      PAYMENT_EVENTS_TOPIC: ${PAYMENT_EVENTS_TOPIC:-payment-events}
+      RANDOM_API_URL: ${RANDOM_API_URL:-https://www.random.org}
+    depends_on:
+      payment-mongodb:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD
+      - curl
+      - --fail
+      - --silent
+      - --max-time
+      - '3'
+      - http://localhost:8084/actuator/health/readiness
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+    - backend
+    - payment-egress
+volumes:
+  user_db: null
+  auth_db: null
+  order-db-data:
+    name: ${ORDER_DB_VOLUME:-order-service_order-db-data}
+  payment-mongo-data:
+    name: ${PAYMENT_DB_VOLUME:-java-advanced-payment_payment-mongo-data}
+  kafka-data:
+    name: ${KAFKA_DATA_VOLUME:-java-advanced-payment_kafka-data}
+secrets:
+  auth_private_key:
+    file: ./secrets/private-key.pem
+  auth_public_key:
+    file: ./secrets/public-key.pem
+networks:
+  backend:
+    driver: bridge
+    internal: true
+  edge:
+    driver: bridge
+  payment-egress:
+    driver: bridge
